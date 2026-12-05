@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="robots" content="noindex">
+    <title>Get Control — Puff counter demo</title>
+    <link rel="icon" href="/icon.svg">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/record.js" defer></script>
+</head>
+<body class="record-page">
+    <header><div class="wordmark"><img src="/icon.svg" alt="">GET CONTROL</div></header>
+    <main>
+        <section class="card puff-card record-card" aria-labelledby="demo-title">
+            <h1 id="demo-title">Puff counter</h1>
+            <output class="count" id="demo-count" aria-label="Demo puffs logged">7</output>
+            <p>Puffs logged today</p>
+            <div id="demo-meter" class="segments" role="progressbar" aria-label="Demo puff count" aria-valuemin="0" aria-valuemax="10" aria-valuenow="7"></div>
+            <button id="demo-add" class="primary full">＋ Log a puff</button>
+        </section>
+        <div class="row record-links"><button id="demo-reset" class="quiet">Reset demo</button><a href="/">Build my quit plan ↗</a></div>
+    </main>
+</body>
+</html>

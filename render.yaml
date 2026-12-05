@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: get-control
+    runtime: node
+    plan: starter
+    buildCommand: node --check server.mjs
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: get-control-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ACCOUNT_DB
+        value: /var/data/get-control.sqlite
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
