@@ -11,11 +11,14 @@ if (!key && !demo) throw new Error('Set STRIPE_SECRET_KEY or explicitly use DEMO
 if (!demo && !webhookSecret?.startsWith('whsec_')) throw new Error('Set STRIPE_WEBHOOK_SECRET from the Stripe webhook endpoint.');
 if (demo && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) throw new Error('Demo mode is local only.');
 const sessions = new Map();
-const accounts=createAccounts({demo,origin});
-const accountPaths=new Set(['/api/account','/api/email-code','/api/verify-email','/api/trial','/api/email-preferences']);
+const accountPaths=new Set(['/api/account','/api/email-code','/api/verify-email','/api/profile','/api/sign-out','/api/email-preferences']);
 const files = { '/record':['record.html','text/html'], '/record.js':['record.js','text/javascript'], '/mobile-portraits.jpg':['mobile-portraits.jpg','image/jpeg'], '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/style.css': ['style.css','text/css'], '/portraits.jpg':['portraits.jpg','image/jpeg'], '/campaign-portraits.jpg':['campaign-portraits.jpg','image/jpeg'], '/icon.svg': ['icon.svg','image/svg+xml'], '/manifest.webmanifest':['manifest.webmanifest','application/manifest+json'] };
 const checkoutId=/^cs_(test|live)_[A-Za-z0-9]+$/;
 const liveKey=/^(sk|rk)_live_/.test(key || '');
+const isCurrentPayment = id => typeof id === 'string' && (demo
+    ? id.startsWith('demo_')
+    : checkoutId.test(id) && id.startsWith(liveKey ? 'cs_live_' : 'cs_test_'));
+const accounts=createAccounts({demo,origin,isCurrentPayment});
 const price=999;
 const uuid = /^[0-9a-f-]{36}$/;
 function json(res, status, body) {
@@ -29,12 +32,19 @@ async function stripe(path, params, idempotency) {
         headers: {Authorization: 'Bearer ' + key, ...(idempotency ? {'Idempotency-Key': idempotency} : {})},
         body: params && new URLSearchParams(params)
     });
-    if (!response.ok) throw new Error('Stripe request failed');
-    return response.json();
+    const result = await response.json();
+    if (!response.ok) {
+        const code = result.error?.code;
+        console.error('Stripe request failed', {status:response.status, code, requestId:response.headers.get('request-id')});
+        if (!params && response.status === 404 && code === 'resource_missing') return null;
+        throw new Error('Stripe request failed');
+    }
+    return result;
 }
 async function fulfillCheckout(id, accountId) {
-    if (!checkoutId.test(id) || !uuid.test(accountId)) return false;
+    if (!isCurrentPayment(id) || !uuid.test(accountId)) return false;
     const session = await stripe('checkout/sessions/'+id+'?expand%5B%5D=payment_intent.latest_charge');
+    if (!session) return false;
     const charge=session.payment_intent?.latest_charge;
     const paid=session.id===id && session.client_reference_id===accountId && session.livemode===liveKey &&
         session.payment_status==='paid' && session.mode==='payment' && session.amount_subtotal===price &&
@@ -61,16 +71,17 @@ createServer(async (req, res) => {
         if (req.method === 'GET' && Object.hasOwn(files, url.pathname)) {
             const [file, type] = files[url.pathname];
             const content = await readFile(new URL('public/' + file, import.meta.url));
-            res.writeHead(200, {'Content-Type': type.startsWith('image/') ? type : type + '; charset=utf-8'});
+            res.writeHead(200, {'Content-Type': type.startsWith('image/') ? type : type + '; charset=utf-8', ...(type.startsWith('image/') ? {} : {'Cache-Control':'no-cache'})});
             return res.end(content);
         }
         if (req.method === 'GET' && url.pathname === '/api/config') return json(res,200,{demo});
+        if (url.pathname==='/api/trial') return json(res,410,{error:'Get Control now uses a one-time purchase.'});
         if (accountPaths.has(url.pathname)) return await accounts.handle(req,res,url.pathname,json);
         const account=accounts.accountFor(req);
         if (!account) return json(res,401,{error:'Sign in with your verified email.'});
         if (req.method === 'POST' && url.pathname === '/api/checkout') {
             if (req.headers.origin !== origin) return json(res,403,{error:'Open checkout from Get Control.'});
-            if (account.payment_id) return json(res,409,{error:'Your plan is already unlocked.'});
+            if (isCurrentPayment(account.payment_id)) return json(res,409,{error:'Your plan is already unlocked.'});
             const request = req.headers['x-gc-request'];
             if (!uuid.test(request || '')) return json(res,400,{error:'Missing checkout request.'});
             if (demo) {
@@ -88,14 +99,15 @@ createServer(async (req, res) => {
             return json(res,200,{url:session.url,id:session.id});
         }
         if (req.method === 'GET' && url.pathname === '/api/access') {
-            const id = account.payment_id || url.searchParams.get('id') || '';
-            if (demo) {
-                if (sessions.get(id)===account.id) accounts.payment(account,id);
-                return json(res,200,accounts.status(accounts.accountFor(req)));
-            }
-            if (!checkoutId.test(id)) return json(res,200,accounts.status(account));
-            if (!await fulfillCheckout(id,account.id) && account.payment_id===id) accounts.clearPayment(account,id);
-            return json(res,200,accounts.status(accounts.accountFor(req)));
+            const requested = url.searchParams.get('id');
+            const id = isCurrentPayment(account.payment_id) ? account.payment_id : requested;
+            if (!isCurrentPayment(id)) return json(res,200,accounts.status(account));
+            const verified = demo
+                ? sessions.get(id)===account.id || account.payment_id===id
+                : await fulfillCheckout(id,account.id);
+            if (demo && verified) accounts.payment(account,id);
+            if (!verified && account.payment_id===id) accounts.clearPayment(account,id);
+            return json(res,200,{...accounts.status(accounts.accountFor(req)), checkoutConfirmed:verified && id===requested});
         }
         return json(res,404,{error:'Not found.'});
     } catch {

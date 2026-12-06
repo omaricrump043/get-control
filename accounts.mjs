@@ -6,7 +6,7 @@ const cookieName = 'gc_session';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function createAccounts({ demo, origin }) {
+export function createAccounts({ demo, origin, isCurrentPayment }) {
     const { ACCOUNT_DB, AUTH_SECRET, RESEND_API_KEY, EMAIL_FROM, OWNER_EMAIL } = process.env;
     if (!demo && (!ACCOUNT_DB || !AUTH_SECRET || AUTH_SECRET.length < 32 || !RESEND_API_KEY || !EMAIL_FROM || !origin.startsWith('https://'))) {
         throw new Error('Live mode requires ACCOUNT_DB, AUTH_SECRET (32+ characters), RESEND_API_KEY, EMAIL_FROM, and an HTTPS APP_ORIGIN.');
@@ -18,7 +18,7 @@ export function createAccounts({ demo, origin }) {
         PRAGMA journal_mode=WAL;
         PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS accounts (
-            id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, trial_end INTEGER,
+            id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, profile_name TEXT,
             opted_in_at INTEGER, payment_id TEXT, created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS codes (
@@ -37,13 +37,17 @@ export function createAccounts({ demo, origin }) {
             address TEXT PRIMARY KEY, window_start INTEGER NOT NULL, requests INTEGER NOT NULL
         );
     `);
+    if (!db.prepare('PRAGMA table_info(accounts)').all().some(column => column.name === 'profile_name')) {
+        db.exec('ALTER TABLE accounts ADD COLUMN profile_name TEXT');
+    }
+    const sessionToken = req => req.headers.cookie?.split(/;\s*/).find(part => part.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     const hashCode = (email, code) => createHmac('sha256', secret).update(email + ':' + code).digest('hex');
     const accountFor = req => {
-        const token = req.headers.cookie?.split(/;\s*/).find(part => part.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+        const token = sessionToken(req);
         if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
         return db.prepare('SELECT accounts.* FROM sessions JOIN accounts ON accounts.id=sessions.account_id WHERE digest=? AND expires>?').get(digest(token), Date.now()) || null;
     };
-    const status = account => ({ signedIn:Boolean(account), email:account?.email ?? null, trialEnd:account?.trial_end ?? null, paid:Boolean(account?.payment_id), optedIn:Boolean(account?.opted_in_at), now:Date.now() });
+    const status = account => ({ signedIn:Boolean(account), email:account?.email ?? null, name:account?.profile_name ?? null, paid:isCurrentPayment(account?.payment_id), optedIn:Boolean(account?.opted_in_at) });
     const payment = (account, sessionId) => db.prepare('UPDATE accounts SET payment_id=? WHERE id=?').run(sessionId, account.id);
     const clearPayment = (account, sessionId) => db.prepare('UPDATE accounts SET payment_id=NULL WHERE id=? AND payment_id=?').run(account.id,sessionId);
 
@@ -97,11 +101,11 @@ export function createAccounts({ demo, origin }) {
         if (req.method === 'GET' && path === '/api/account') return json(res,200,status(accountFor(req)));
         if (req.method !== 'POST') return json(res,405,{error:'Use POST.'});
         if (req.headers.origin !== origin) return json(res,403,{error:'Open this page from Get Control.'});
-        if (path === '/api/trial') {
-            const account = accountFor(req);
-            if (!account) return json(res,401,{error:'Verify your email to start a trial.'});
-            db.prepare('UPDATE accounts SET trial_end=? WHERE id=? AND trial_end IS NULL AND payment_id IS NULL').run(Date.now()+3*day,account.id);
-            return json(res,200,status(accountFor(req)));
+        if (path === '/api/sign-out') {
+            const token = sessionToken(req);
+            if (token) db.prepare('DELETE FROM sessions WHERE digest=?').run(digest(token));
+            res.setHeader('Set-Cookie',cookieName+'=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'+(demo?'':'; Secure'));
+            return json(res,200,status(null));
         }
         if (path === '/api/email-preferences') {
             const account = accountFor(req);
@@ -118,6 +122,14 @@ export function createAccounts({ demo, origin }) {
             }
             body = JSON.parse(text);
         } catch { return json(res,400,{error:'Invalid request.'}); }
+        if (path === '/api/profile') {
+            const account = accountFor(req);
+            if (!account) return json(res,401,{error:'Sign in to update your name.'});
+            const name = typeof body?.name === 'string' ? body.name.trim() : '';
+            if (name.length > 60) return json(res,400,{error:'Use 60 characters or fewer.'});
+            db.prepare('UPDATE accounts SET profile_name=? WHERE id=?').run(name || null,account.id);
+            return json(res,200,status(accountFor(req)));
+        }
         const email = typeof body?.email==='string' ? body.email.trim().toLowerCase() : '';
         if (email.length>254 || !emailPattern.test(email)) return json(res,400,{error:'Enter a valid email address.'});
         const now = Date.now();

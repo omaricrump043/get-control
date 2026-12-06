@@ -16,9 +16,9 @@ Set these environment variables in the host:
 - `RESEND_API_KEY` and `EMAIL_FROM` for sign-in codes. Use a verified sending domain.
 - `STRIPE_SECRET_KEY` to a test key for staging. Use the live key only after testing and once ready to accept payments.
 
-The account starts a single 72-hour trial after email verification. The server records its expiration and the browser returns to the offer after expiration. Stripe Checkout uses the verified email and a one-time $9.99 USD card payment. Access is granted only when a successful, matched Checkout Session is verified. Review taxes, support contact information, refund behavior, and production checkout before launch.
+Stripe Checkout uses the verified email and a one-time $9.99 USD card payment. Access is granted only when a successful, matched Checkout Session is verified. Review taxes, support contact information, refund behavior, and production checkout before launch.
 
-Plan answers and progress are saved in the current browser. Account access can be restored by signing in on another browser, but progress requires a private backup and restore. Previous prototype trial timestamps are ignored.
+Plan answers and progress are saved in the current browser. Account access can be restored by signing in on another browser, but progress requires a private backup and restore. Trial access ends when this version is deployed. Sandbox purchases do not unlock live accounts. Settings includes profile, purchase status, privacy, backups, and sign-out.
 
 ## Marketing list
 
