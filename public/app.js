@@ -1,6 +1,5 @@
 const root = document.querySelector('#screen');
 const key = 'get-control-web-v1';
-const trialDays = 3;
 const actions = {
     'At night':'Before you get ready for bed, put your vape outside the bedroom and set water on your nightstand.',
     'After meals':'Leave the vape behind and take a short walk as soon as you finish eating.',
@@ -19,7 +18,7 @@ const missions = {
 };
 const goals=['Quit on a date','Change one routine'];
 const glyphs=['☾','◒','↗','ϟ','◎','◇'];
-const navIcons={today:'⌂',craving:'ϟ',progress:'▥'};
+const navIcons={today:'⌂',craving:'ϟ',progress:'▥',settings:'⚙'};
 const art='<div class="orbital" aria-hidden="true"><img class="brand-hero" src="/icon.svg" alt=""></div>';
 let step=0, draft;
 let breathStarted=0;
@@ -34,9 +33,8 @@ save();
 let view = data.plan ? 'today' : 'home';
 let paid = false;
 let account = {};
-let accountClock = 0;
-let accountSample = 0;
-let authIntent = 'trial';
+let authIntent = 'restore';
+let showUnlock = false;
 let pendingEmail = '';
 let demoCode = '';
 let authPending = false;
@@ -45,7 +43,7 @@ let notice = '';
 let logDate;
 let busy = false;
 const dayKey = (day = new Date()) => [day.getFullYear(), String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
-const active = () => paid || Boolean(account.signedIn && account.trialEnd > accountClock + performance.now() - accountSample);
+const active = () => paid;
 const escape = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
 const money = value => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value);
 const button = (action,label,classes='') => `<button type="button" class="${classes}" data-action="${action}">${label}</button>`;
@@ -153,9 +151,8 @@ function dailyPlan(plan,tasks) {
     const next=steps.findIndex((_,i)=>!tasks.includes(i));
     return card(phase.label,'<div class="row"><small>'+tasks.length+' of 3 steps done</small><small>'+escape(plan.trigger)+'</small></div>'+meter(tasks.length,3,'Daily plan')+steps.map(([name,instruction],i)=>'<article class="mission '+(i===next?'next-step':'')+'"><div><h3>'+name+'</h3><p>'+instruction+'</p></div><button data-action="task" data-task="'+i+'" aria-label="'+(tasks.includes(i)?'Undo ':'Complete ')+name+'" aria-pressed="'+tasks.includes(i)+'">'+(tasks.includes(i)?'✓ Done':'Mark done')+'</button></article>').join('')+(Object.hasOwn(fallback,plan.obstacle)?'<p class="fallback">'+fallback[plan.obstacle]+'</p>':'')+button('craving','I have a craving','quiet full'));
 }
-const trialLabel = () => new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short'}).format(account.trialEnd);
 function accountScreen(){
-    const heading=authIntent==='buy'?'Verify your email to continue to checkout':authIntent==='restore'?'Sign in to Get Control':'Verify your email to start your trial';
+    const heading=authIntent==='buy'?'Verify your email to continue to checkout':'Sign in to Get Control';
     const intro=title(heading,'We’ll send a one-time sign-in code.');
     if(!pendingEmail) return intro+'<form id="request-code"><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><label class="inline"><input name="optIn" type="checkbox">Email me quit tips and offers (optional)</label><button class="primary full">Send my code</button></form>'+button(data.plan?'offer':'home','Back','quiet full');
     return intro+'<p>Code sent to <strong>'+escape(pendingEmail)+'</strong>.</p>'+
@@ -241,19 +238,49 @@ function savePuffs(date,count){
     if(count>0 && data.checkIns?.[date]==='free') data.checkIns[date]='used';
     save();
 }
+function settingsScreen() {
+    const profile = account.signedIn
+        ? '<div class="row"><span>Sign-in email</span><strong class="settings-email">'+escape(account.email)+'</strong></div>'+
+          '<form id="profile"><label>Profile name<input name="name" autocomplete="name" maxlength="60" value="'+escape(account.name ?? '')+'"></label><button>Save name</button></form>'
+        : '<p>Sign in to see your profile and purchase status.</p>'+button('sign-in','Sign in','full');
+    const billing = paid
+        ? '<p><strong>Full Quit Plan · Unlocked</strong></p><p>$9.99 USD one-time purchase. No recurring billing. Check your email for your Stripe receipt.</p>'
+        : '<p>Full Quit Plan · $9.99 USD once</p>'+button(data.plan?'offer':'plan',data.plan?'See purchase options':'Make my plan','full');
+    return title('Settings','Manage your profile, purchase, and data.')+card('Account',profile)+card('Plan & billing',billing)+
+        card('Privacy & data',button('privacy','Manage backups and email preferences','full'))+
+        (account.signedIn?button('sign-out','Sign out','quiet full'):'')+
+        (!paid||!data.plan?button(data.plan?'today':'home','Back','quiet full'):'');
+}
+function unlockBanner() {
+    return '<section class="unlock-banner" role="status"><span aria-hidden="true">✓</span>'+
+        '<div><strong>Your quit plan is unlocked</strong><p>You’ve taken a first step toward quitting. Start with today’s plan.</p></div>'+
+        button('dismiss-unlock','Dismiss','quiet')+'</section>';
+}
 function render(focus = false) {
     const plan = data.plan;
     const selected = logDate || dayKey();
     const tasks = data.habits[dayKey()] || [];
-    const current=plan&&!active()&&['today','progress','craving'].includes(view)?'offer':view;
-    const tabs = plan && ['today','craving','progress'].includes(current) ? `<nav class="tabs" aria-label="Sections">${[['today','Today'],['craving','Craving'],['progress','Progress']].map(([slug,label])=>`<button data-action="${slug}" ${slug===view?'aria-current="page"':''}><span aria-hidden="true">${navIcons[slug]}</span>${label}</button>`).join('')}</nav>` : '';
+    const paidViews = ['today','progress','craving','sos','offer'];
+    let current = view;
+    if (paidViews.includes(view)) {
+        if (!plan) current = 'home';
+        else if (!active()) current = 'offer';
+        else if (view==='offer') current = 'today';
+    }
+    const tabs = plan && ['today','craving','progress','settings'].includes(current) ? `<nav class="tabs" aria-label="Sections">${[['today','Today'],['craving','Craving'],['progress','Progress'],['settings','Settings']].map(([slug,label])=>`<button data-action="${slug}" ${slug===current?'aria-current="page"':''}><span aria-hidden="true">${navIcons[slug]}</span>${label}</button>`).join('')}</nav>` : '';
     const screens = {
-        home: () => '<section class="hero portrait-hero">'+portrait(0)+title('Quit vaping.<br><em>Take back control.</em>','When vaping starts running your day, start with one moment you can change.')+button('plan','Make my plan ↗','primary full')+button('craving','I’m craving','quiet full')+(!account.signedIn?button('sign-in','Sign in','quiet full'):'')+'</section>',
+        home: () => '<section class="hero portrait-hero">'+portrait(0)+title('Quit vaping.<br><em>Take back control.</em>','When vaping starts running your day, start with one moment you can change.')+button('plan','Make my plan ↗','primary full')+button(account.signedIn?'settings':'sign-in',account.signedIn?'Settings':'Sign in','quiet full')+'</section>',
         plan: wizard,
-        offer: () => title('Your plan is ready',actions[plan.trigger]) + annualSavings(plan) + portraitCarousel(true)+'<small class="portrait-note">Illustrative scenes with fictional people.</small>' + (planSnapshot(plan)?card('Built from your answers',planSnapshot(plan)):'') + roadmap(plan) +
-            card('Unlock your plan',(account.trialEnd&&!active()?'<p>Your 3-day trial has ended. Unlock to continue with your saved plan.</p>':'')+'<p>Get guided activities, editable puff history, and progress awards.</p>'+(!account.trialEnd?button('trial','Start '+trialDays+'-day free trial','primary full')+'<small>No card. No automatic charge. Full access for 3 days.</small>':'')+button('buy','Pay $9.99 once',account.trialEnd?'primary full':'full')+'<small>One payment. No subscription.</small>'+(!account.signedIn?button('sign-in','Already have an account? Sign in','quiet full'):'')),
-        today: () => '<div class="dashboard-hero">'+art+title('Today','Your next step is highlighted below.')+'</div>'+dailyPlan(plan,tasks)+habitTracker(dayKey(),plan.replacement)+puffCard(dayKey())+checkInCard(plan)+pace(plan)+roadmap(plan)+deviceCard()+
-            button('plan','Edit my plan','quiet full')+(paid?'':'<small>Trial ends '+trialLabel()+'</small>'),
+        offer: () => title('Your plan is ready','Unlock your personalized quit plan, guided activities, and progress tracking.') +
+            card('Unlock your plan',(data.returnedCheckout && account.signedIn
+                ? button('check-payment','Check payment status','primary full')
+                : button('buy','Pay $9.99 once','primary full'))+'<small>One payment. No subscription.</small>'+
+                button(account.signedIn?'settings':'sign-in',account.signedIn?'Settings':'Already have an account? Sign in','quiet full'))+
+            annualSavings(plan)+portraitCarousel(true)+'<small class="portrait-note">Illustrative scenes with fictional people.</small>'+
+            (planSnapshot(plan)?card('Built from your answers',planSnapshot(plan)):'')+button('plan','Edit my answers','quiet full'),
+        today: () => (showUnlock?unlockBanner():'')+'<div class="dashboard-hero">'+art+title('Today','Your next step is highlighted below.')+'</div>'+dailyPlan(plan,tasks)+habitTracker(dayKey(),plan.replacement)+puffCard(dayKey())+checkInCard(plan)+pace(plan)+roadmap(plan)+deviceCard()+
+            button('plan','Edit my plan','quiet full'),
+        settings: settingsScreen,
         account: accountScreen,
         sos: breatheScreen,
         craving: () => title('Ride out the urge','Put the vape down and give yourself a little time.')+
@@ -267,11 +294,11 @@ function render(focus = false) {
             checkInCard(plan)+pace(plan)+annualSavings(plan)+awards()+(active()?card('Recent practice',Array.from({length:7},(_,i)=> { const date=new Date();date.setDate(date.getDate()-i);const id=dayKey(date);return `<div class="row"><span>${date.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</span><span>${(data.habits[id]||[]).length} / 3 done</span></div>`; }).join('')):''),
         privacy: () => title('Privacy & data','Your email and access status are saved to your account. Your plan and logs are saved in this browser. Stripe handles card details. Back up your data before clearing browser storage or changing devices.')+
             button('export','Download private backup','full')+(account.optedIn?button('opt-out','Stop marketing emails','quiet full'):'')+`<label>Restore a Get Control backup<input id="backup" type="file" accept="application/json"></label>`+
-            button(plan?'today':'home','Back','full')
+            button('settings','Back to Settings','full')
     };
     root.innerHTML = '<p role="status" id="status">'+escape(notice || (!savedStorage?'Browser storage is unavailable. Allow storage before continuing.':''))+'</p>'+screens[current]()+tabs+(tabs?button('sos','SOS','sos-float'):'');
     document.body.classList.toggle('has-tabs',Boolean(tabs));
-    if (focus) { root.querySelector('h1').focus({preventScroll:true}); window.scrollTo(0,0); }
+    if (focus) { root.querySelector('h1')?.focus({preventScroll:true}); window.scrollTo(0,0); }
     tick();
     updateBreathing();
 }
@@ -282,7 +309,7 @@ async function api(path, extras = {}) {
     return result;
 }
 function useAccount(result) {
-    account=result; accountClock=result.now; accountSample=performance.now(); paid=result.paid;
+    account=result; paid=result.paid;
 }
 const post = (path,body={}) => api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 async function verify() {
@@ -290,30 +317,38 @@ async function verify() {
         const result=await api('/api/account');
         if(result.signedIn){
             const receipt=data.receipt ? '?id='+encodeURIComponent(data.receipt) : '';
-            useAccount(await api('/api/access'+receipt));
+            const access=await api('/api/access'+receipt);
+            useAccount(access);
+            if (data.returnedCheckout) {
+                delete data.returnedCheckout;
+                delete data.checkoutRequest;
+                save();
+                if (access.checkoutConfirmed) {
+                    showUnlock=true;
+                    if (data.plan) view='today';
+                } else if (!paid) {
+                    notice='We couldn’t confirm a completed payment. Your plan is still saved.';
+                }
+            }
             if(active()&&view==='offer') view='today';
         } else useAccount(result);
     } catch (error) { notice=error.message; }
     render();
 }
-async function startTrial(){
-    useAccount(await post('/api/trial'));
-    go(active()?'today':'offer');
-}
 async function startCheckout(){
+    if(!data.plan) return go('plan');
     if(!savedStorage) throw new Error('Enable browser storage before paying so you can return to your plan.');
     const config=await api('/api/config');
     if(config.demo&&!confirm('Local test checkout. Simulate a successful payment?'))return;
     data.checkoutRequest ||= crypto.randomUUID(); save();
     const {url,id}=await api('/api/checkout',{method:'POST',headers:{'x-gc-request':data.checkoutRequest}});
-    data.receipt=id;save();location.assign(url);
+    data.receipt=id;delete data.returnedCheckout;save();location.assign(url);
 }
 async function accountAction(intent){
     if(!account.signedIn){authIntent=intent;pendingEmail='';demoCode='';return go('account');}
     if(busy)return;
     busy=true;
     try {
-        if(intent==='trial') await startTrial();
         if(intent==='buy') await startCheckout();
     } catch(error){notice=error.message;render();}
     finally {busy=false;}
@@ -328,14 +363,8 @@ function tick() {
     }
 }
 setInterval(()=>{tick();updateBreathing();},250);
-setInterval(()=>{ if(!active() && root.querySelector('.tabs')) render(); },1000);
-document.addEventListener('visibilitychange',async ()=>{
-    if(document.hidden||!account.signedIn||paid)return;
-    try{
-        const wasActive=active();
-        useAccount(await api('/api/account'));
-        if(wasActive!==active()||(!active()&&root.querySelector('.tabs'))) render();
-    }catch{ /* The countdown keeps running if the connection drops. */ }
+document.addEventListener('visibilitychange',()=>{
+    if (!document.hidden && account.signedIn && data.returnedCheckout) void verify();
 });
 document.addEventListener('submit',async event=>{
     event.preventDefault();
@@ -353,12 +382,22 @@ document.addEventListener('submit',async event=>{
             } else {
                 useAccount(await post('/api/verify-email',{email:pendingEmail,code:input.get('code')}));
                 pendingEmail='';demoCode='';go(data.plan?'offer':'home');
-                if(authIntent==='restore'||paid) await verify();
+                if(authIntent==='restore'||paid||data.returnedCheckout) await verify();
                 else await accountAction(authIntent);
             }
         } catch(error){notice=error.message;const status=root.querySelector('#status');if(status)status.textContent=notice;}
         finally {authPending=false;if(submit)submit.disabled=false;}
         return;
+    }
+    if (event.target.id==='profile') {
+        const submit=event.submitter;
+        if (submit) submit.disabled=true;
+        try {
+            useAccount(await post('/api/profile',{name:input.get('name')}));
+            notice='Profile saved.';
+        } catch (error) { notice=error.message; }
+        finally { if (submit) submit.disabled=false; }
+        return render();
     }
     if (event.target.id==='plan') {
         if(input.get('date')) draft.date=input.get('date');
@@ -445,11 +484,27 @@ document.addEventListener('click', async event=>{
         if(list.has(i))list.delete(i);else list.add(i);
         data.habits[date]=[...list];save();render();root.querySelector('[data-task="'+i+'"]')?.focus();return;
     }
-    if (['home','offer','today','progress','craving','privacy'].includes(action)) return go(action);
+    if (['home','offer','today','progress','craving','privacy','settings'].includes(action)) return go(action);
     if (action==='timer') { timer=Date.now()+120000; render(); }
-    if(action==='trial'||action==='buy') return accountAction(action);
+    if(action==='buy') return accountAction(action);
+    if(action==='check-payment') return verify();
     if(action==='sign-in') return accountAction('restore');
     if(action==='change-email'){pendingEmail='';demoCode='';return go('account');}
+    if(action==='dismiss-unlock') {
+        showUnlock=false;
+        return render(true);
+    }
+    if(action==='sign-out'){
+        try {
+            useAccount(await post('/api/sign-out'));
+            delete data.checkoutRequest;
+            delete data.receipt;
+            delete data.returnedCheckout;
+            showUnlock=false;
+            save();
+            return go('home');
+        } catch(error){notice=error.message;return render();}
+    }
     if(action==='opt-out'){
         try{useAccount(await post('/api/email-preferences'));notice='Marketing emails turned off.';}
         catch(error){notice=error.message;}
@@ -469,7 +524,7 @@ document.addEventListener('click', async event=>{
 });
 const params=new URLSearchParams(location.search);
 if (params.has('session_id')) {
-    data.receipt=params.get('session_id'); delete data.checkoutRequest; save(); history.replaceState(null,'','/');
+    data.receipt=params.get('session_id'); data.returnedCheckout=true; delete data.checkoutRequest; save(); history.replaceState(null,'','/');
 }
 if (params.get('checkout')==='cancelled') {
     view=data.plan?'offer':'home'; notice='Checkout canceled. Your plan is still saved.';
